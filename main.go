@@ -18,7 +18,7 @@ import (
 const (
 	leagueID    = 131 // the "Kenya" classic league, so everyone in it is a Kenyan player
 	standingURL = "https://fantasy.premierleague.com/api/leagues-classic/%d/standings/?page_standings=%d"
-	maxPages    = 7650 // safety cap so we never loop forever
+	maxPages    = 8000 // safety cap so we never loop forever
 
 	batchSize    = 200              // pages per batch
 	workers      = 20               // concurrent HTTP requests per batch (lower this if you get 429s)
