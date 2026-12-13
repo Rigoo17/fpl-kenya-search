@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,8 +23,7 @@ const (
 	batchSize    = 200              // pages per batch
 	workers      = 20               // concurrent HTTP requests per batch (lower this if you get 429s)
 	maxRetries   = 3                // retries per page
-	refreshEvery = 10 * time.Minute // how often to rebuild the data after a full load
-
+	refreshEvery = 24 * time.Hour   // how often to rebuild the data after a full load
 )
 
 // Player is one row of the standings.
@@ -212,9 +212,26 @@ func loadInto(s *store) {
 // so searches work (on partial data) while it streams in. Later refreshes build
 // a fresh store in the background and swap it in only when it is complete.
 func refreshLoop() {
+	dbOK := connectDB()
+	if !dbOK {
+		log.Println("MONGODB_URI not set or connection failed: running without Atlas")
+	}
+
+	// On startup, load the saved snapshot so searches are complete in seconds.
+	if dbOK {
+		saved, err := loadSnapshot()
+		if err != nil {
+			log.Printf("snapshot load failed: %v", err)
+		} else if len(saved) > 0 {
+			current.Store(&store{players: saved, complete: true})
+			log.Printf("loaded %d players from Atlas", len(saved))
+		}
+	}
+
 	for {
 		next := &store{}
-		first := current.Load().pagesLoaded == 0 && !current.Load().complete
+		cur := current.Load()
+		first := cur.pagesLoaded == 0 && !cur.complete
 		if first {
 			current.Store(next)
 		}
@@ -222,10 +239,18 @@ func refreshLoop() {
 		loadInto(next)
 		current.Store(next)
 
+		// Save the fresh data so the next restart is fast.
+		if dbOK {
+			if err := saveSnapshot(next.players); err != nil {
+				log.Printf("snapshot save failed: %v", err)
+			} else {
+				log.Printf("saved %d players to Atlas", len(next.players))
+			}
+		}
+
 		time.Sleep(refreshEvery)
 	}
 }
-
 // ---- searching (shared by the JSON API and the web page) ----
 
 type searchResult struct {
@@ -333,10 +358,30 @@ func main() {
 	current.Store(&store{})
 	go refreshLoop() // load in the background so the server starts instantly
 
-	http.HandleFunc("/", indexHandler)
-	http.HandleFunc("/player", playerHandler)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", indexHandler)
+	mux.HandleFunc("/player", playerHandler)
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok"))
+	})
 
-	addr := ":8080"
+	port := os.Getenv("PORT") // Render sets this
+	if port == "" {
+		port = "8080"
+	}
+	addr := ":" + port
 	log.Println("listening on", addr)
-	log.Fatal(http.ListenAndServe(addr, nil))
+	log.Fatal(http.ListenAndServe(addr, cors(mux)))
+}
+
+// cors lets a browser frontend call this API directly. Tighten the origin in production.
+func cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

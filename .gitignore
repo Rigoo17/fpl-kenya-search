@@ -1,7 +1,13 @@
-﻿*.exe
-*.test
+﻿*.test
 *.out
 vendor/
-.env
 .idea/
 .vscode/
+# compiled binaries
+*.exe
+fpl-kenya-api
+fpl-api
+
+# secrets
+.env
+*.env
